@@ -9,91 +9,129 @@ fileNames = ["2022101102_T101.h5", "2022101102_T106.h5"]; % edit this list
 %% Import Images
 % Need image processing toolbox to run this code
 
+% Load every file into one array so any slice from any scan can be picked
 volumes = zeros(256, 256, 18, numel(fileNames), "single"); % rows x cols x slice x file
 for k = 1:numel(fileNames)
     volumes(:,:,:,k) = h5read(fullfile(folder, fileNames(k)), "/reconstruction_rss");
 end
 
-original_image = volumes(:,:,1,1); % first slice of the first file
-second_image = volumes(:,:,1,2); % first slice of the second file
+% The original image is the fixed reference; the second image is the one that gets moved
+original_image = volumes(:,:,9,1); % ninth slice of the first file
+second_image = volumes(:,:,9,2); % ninth slice of the second file
+
+%% Synthetic Test Settings
+% A copy of the original image is rotated and then shifted by these known amounts to test registration methods.
+
+syntheticRotation = 7.3;        % degrees, counterclockwise about the image center
+syntheticShift = [5.6, -3.4];   % [x y] pixels, positive is right and down
+
+% Rotate first, then shift; "crop" keeps the image the same size as the original
+synthetic_image = imtranslate(imrotate(original_image, syntheticRotation, "bicubic", "crop"), syntheticShift);
 
 %% Image Registration
-% Aligns the second image to the original image using intensity-based image registration.
+% Aligns a moving image to the original image two ways: intensity-based registration (imregtform) and phase correlation (see phase_corr.m).
+% Both are run on the real second image and on the synthetic one.
 
 [optimizer, metric] = imregconfig('monomodal'); % configure optimizer and metric for monomodal images
+% Keep the registered images on the same pixel grid as the original
+outputView = imref2d(size(original_image));
 
-registered_image = imregister(second_image, original_image, "rigid", optimizer, metric); % perform rigid registration
+% Real pair
+% imregtform returns the transform itself, and imwarp applies it to the moving image
+% phase_corr takes the fixed image first and the moving image second
+tform_real = imregtform(second_image, original_image, "rigid", optimizer, metric); % rigid registration
+registered_image = imwarp(second_image, tform_real, "OutputView", outputView);
+phase_image = cast(phase_corr(original_image, second_image), "like", original_image);
 
-%% Mean Squared Error
-% Compares pixel intensities of the original and registered images to calculate the mean squared error (MSE) and normalized root mean squared error (NRMSE).
-% I think this is a good metric considering we are lining up two images that are near identical
+% Synthetic pair
+% Also save the transforms here so they can be compared with the known rotation and shift
+% phaseRotation and phaseShift are the correction that phase_corr applied
+tform_synthetic = imregtform(synthetic_image, original_image, "rigid", optimizer, metric);
+synthetic_registered = imwarp(synthetic_image, tform_synthetic, "OutputView", outputView);
+[synthetic_phase, phaseRotation, phaseShift] = phase_corr(original_image, synthetic_image);
+synthetic_phase = cast(synthetic_phase, "like", original_image);
 
-mse_unregistered = immse(original_image, second_image);
-mse_registered = immse(original_image, registered_image);
+%% Image Error Metrics
+% MSE and NRMSE compare pixel intensities (lower is better). I think these are good metrics considering we are lining up two images that are near identical.
+% NCC compares the pattern of intensities, from -1 to 1 (higher is better).
+% NMI measures how much knowing one image's intensities tells you about the other's (see nmi.m), from 1 (unrelated) to 2 (identical).
 
-pixRange = max(original_image(:)) - min(original_image(:)); % actual intensity range of the data
-nrmse_registered = (sqrt(mse_registered) / pixRange)*100; % Normalized Root Mean Squared Error in percentage
-nrmse_unregistered = (sqrt(mse_unregistered) / pixRange)*100; % Normalized Root Mean Squared Error in percentage
+% One row per method, in the same order as the images passed to imageMetrics
+methodNames = ["Before Registration"; "imregister"; "Phase Correlation"];
 
-fprintf('Mean Squared Error (MSE) before registration: %g\n', mse_unregistered);
-fprintf('Normalized Root Mean Squared Error (NRMSE) before registration: %.2f%%\n', nrmse_unregistered);
-fprintf('\nMean Squared Error (MSE): %g\n', mse_registered);
-fprintf('Normalized Root Mean Squared Error (NRMSE): %.2f%%\n', nrmse_registered);
+realMetrics = imageMetrics(original_image, {second_image, registered_image, phase_image});
+syntheticMetrics = imageMetrics(original_image, {synthetic_image, synthetic_registered, synthetic_phase});
 
-%% Normalized Cross-Correlation
-% Compares the pattern of pixel intensities between the original and registered images to calculate the normalized cross-correlation (NCC).
+%% Rotation and Shift Errors (synthetic pair only)
+% The true transform is known, so a perfect registration undoes it exactly.
 
-ncc_registered = corr2(original_image, registered_image);
-ncc_unregistered = corr2(original_image, second_image);
+center = (fliplr(size(original_image)) + 1) / 2; % [x y]
 
-fprintf('\nNormalized Cross-Correlation (NCC) before registration [-1,1]: %.4f\n', ncc_unregistered);
-fprintf('Normalized Cross-Correlation (NCC) after registration [-1,1]: %.4f\n', ncc_registered);
+% imregtform: read the angle from its matrix and follow the center through both transforms
+% M is a 3x3 matrix: the top left 2x2 block is the rotation and the last column is the shift
+M = tform_synthetic.A;
+imregRotation = atan2d(M(1,2), M(1,1));
+imregCenter = M(1:2,1:2) * (center + syntheticShift).' + M(1:2,3);
 
-%% Normalized Mutual Information
-% Measures how much knowing one image's intensities tells you about the other's, using a joint histogram (see nmi.m).
-% Ranges from 1 (unrelated) to 2 (identical).
+% Phase correlation: rotate the synthetic shift by the correcting angle, then add the correcting shift
+R = [cosd(phaseRotation), sind(phaseRotation); -sind(phaseRotation), cosd(phaseRotation)];
+phaseCenterError = R * syntheticShift.' + phaseShift.';
 
-nmi_registered = nmi(original_image, registered_image);
-nmi_unregistered = nmi(original_image, second_image);
+% The correction should be the negative of the synthetic rotation, so their sum is zero when perfect
+% The first entry of each column is the error before any registration
+rotationError = abs(syntheticRotation + [0; imregRotation; phaseRotation]);
+shiftError = [norm(syntheticShift); norm(imregCenter - center.'); norm(phaseCenterError)];
 
-fprintf('\nNormalized Mutual Information (NMI) before registration [1,2]: %.4f\n', nmi_unregistered);
-fprintf('Normalized Mutual Information (NMI) after registration [1,2]: %.4f\n', nmi_registered);
+%% Tables of Error Metrics
 
-%% Display the original, unregistered, and registered images for visual comparison
+% Put the method names next to the metrics, then print both tables to the command window
+realErrors = [table(methodNames, 'VariableNames', {'Method'}), realMetrics];
+syntheticErrors = [table(methodNames, rotationError, shiftError, ...
+    'VariableNames', {'Method', 'Rotation_Error_deg', 'Shift_Error_px'}), syntheticMetrics];
 
-resultsFig = figure("Name", "Image Registration Results","NumberTitle", "off");
-tiledlayout(1, 3, 'TileSpacing', 'compact');
-nexttile;
-imshow(original_image, []);
-title('Original Image');
+fprintf('Real pair (%s aligned to %s)\n', fileNames(2), fileNames(1));
+disp(realErrors);
+fprintf('Synthetic pair (rotation %g deg, shift [%g %g] px)\n', syntheticRotation, syntheticShift);
+disp(syntheticErrors);
 
-nexttile;
-imshow(second_image, []);
-title('Unregistered Image');
+%% Display the images for visual comparison
+% Top row is the real pair, bottom row is the synthetic pair.
 
-nexttile;
-imshow(registered_image, []);
-title('Registered Image');
+resultsFig = figure("Name", "Image Registration Results", "NumberTitle", "off", "Position", [100 100 1000 550]);
+tiledlayout(2, 4, 'TileSpacing', 'compact');
+% Images and titles are listed in the order the tiles are filled, left to right
+images = {original_image, second_image, registered_image, phase_image, ...
+    original_image, synthetic_image, synthetic_registered, synthetic_phase};
+titles = ["Original", "Unregistered", "imregister", "Phase Correlation", ...
+    "Original", "Synthetic", "imregister", "Phase Correlation"];
+for k = 1:numel(images)
+    nexttile;
+    imshow(images{k}, [0, max(original_image(:))]); % same intensity scale for every panel
+    title(titles(k));
+end
 
-%% Table of Error Metrics
-% Create a table to summarize the error metrics before and after registration.
-
-errorMetrics = table({'Before Registration'; 'After Registration'}, ...
-    [mse_unregistered; mse_registered], ...
-    [nrmse_unregistered; nrmse_registered], ...
-    [ncc_unregistered; ncc_registered], ...
-    [nmi_unregistered; nmi_registered], ...
-    'VariableNames', {'Registration_Status', 'MSE', 'NRMSE_Percentage', 'NCC', 'NMI'});
-
+% Show both tables in their own window, each with a label above it
 metricsFig = figure("Name", "Error Metrics", "NumberTitle", "off", ...
-    "MenuBar", "none", "ToolBar", "none", "Position", [100 100 700 90]); % just big enough for the table
-uitable(metricsFig, 'Data', errorMetrics, ...
-    'ColumnName', errorMetrics.Properties.VariableNames, ...
-    'RowName', [], ...
-    'Units', 'normalized', ...
-    'Position', [0, 0, 1, 1]);
+    "MenuBar", "none", "ToolBar", "none", "Position", [100 100 900 340]);
+layout = uigridlayout(metricsFig, [4 1], "RowHeight", {22, '1x', 22, '1x'});
+uilabel(layout, "Text", "Real pair", "FontWeight", "bold");
+uitable(layout, 'Data', realErrors, 'RowName', []);
+uilabel(layout, "Text", "Synthetic pair", "FontWeight", "bold");
+uitable(layout, 'Data', syntheticErrors, 'RowName', []);
 
 %% Export Figures
 
 exportgraphics(resultsFig, 'registration_results.png', 'Resolution', 300); % Save the figure as a PNG file with 300 DPI
 exportapp(metricsFig, 'error_metrics.png'); % exportgraphics skips UI components such as uitable
+
+%% Local Functions
+
+function T = imageMetrics(reference, images)
+% One row of MSE, NRMSE, NCC and NMI for each image compared with the reference.
+    pixRange = max(reference(:)) - min(reference(:)); % actual intensity range of the data
+    MSE = cellfun(@(I) immse(reference, I), images(:));
+    NRMSE_Percentage = sqrt(MSE) / pixRange * 100;
+    NCC = cellfun(@(I) corr2(reference, I), images(:));
+    NMI = cellfun(@(I) nmi(reference, I), images(:));
+    T = table(MSE, NRMSE_Percentage, NCC, NMI);
+end
