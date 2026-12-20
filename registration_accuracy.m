@@ -49,6 +49,16 @@ ncc_unregistered = corr2(original_image, second_image);
 fprintf('\nNormalized Cross-Correlation (NCC) before registration [-1,1]: %.4f\n', ncc_unregistered);
 fprintf('Normalized Cross-Correlation (NCC) after registration [-1,1]: %.4f\n', ncc_registered);
 
+%% Normalized Mutual Information
+% Measures how much knowing one image's intensities tells you about the other's, using a joint histogram (see nmi.m).
+% Ranges from 1 (unrelated) to 2 (identical).
+
+nmi_registered = nmi(original_image, registered_image);
+nmi_unregistered = nmi(original_image, second_image);
+
+fprintf('\nNormalized Mutual Information (NMI) before registration [1,2]: %.4f\n', nmi_unregistered);
+fprintf('Normalized Mutual Information (NMI) after registration [1,2]: %.4f\n', nmi_registered);
+
 %% Display the original, unregistered, and registered images for visual comparison
 
 resultsFig = figure("Name", "Image Registration Results","NumberTitle", "off");
@@ -65,8 +75,6 @@ nexttile;
 imshow(registered_image, []);
 title('Registered Image');
 
-%% 
-
 %% Table of Error Metrics
 % Create a table to summarize the error metrics before and after registration.
 
@@ -74,10 +82,11 @@ errorMetrics = table({'Before Registration'; 'After Registration'}, ...
     [mse_unregistered; mse_registered], ...
     [nrmse_unregistered; nrmse_registered], ...
     [ncc_unregistered; ncc_registered], ...
-    'VariableNames', {'Registration_Status', 'MSE', 'NRMSE_Percentage', 'NCC'});
+    [nmi_unregistered; nmi_registered], ...
+    'VariableNames', {'Registration_Status', 'MSE', 'NRMSE_Percentage', 'NCC', 'NMI'});
 
 metricsFig = figure("Name", "Error Metrics", "NumberTitle", "off", ...
-    "MenuBar", "none", "ToolBar", "none", "Position", [100 100 600 90]); % just big enough for the table
+    "MenuBar", "none", "ToolBar", "none", "Position", [100 100 700 90]); % just big enough for the table
 uitable(metricsFig, 'Data', errorMetrics, ...
     'ColumnName', errorMetrics.Properties.VariableNames, ...
     'RowName', [], ...
