@@ -8,11 +8,12 @@ from skimage.registration import phase_cross_correlation
 # ============================ SETTINGS ============================
 DATA = "2022101101 T1 (6 images)"   # folder with the M4Raw .h5 files
 FIXED, MOVING = "2022101101_T102", "2022101101_T101"
-SLICE = 9
+SLICE = 8          # Python counts from 0, so this is slice 9 in MATLAB
 
 NOISE = 2.0        # added noise SD = NOISE * std(|k|); 0 = no added noise
 N_TRIALS = 8       # number of random known shifts
 MAX_SHIFT = 3      # shifts are random in [-MAX_SHIFT, MAX_SHIFT] pixels
+SYNTH_SHIFT = (-3.4, 5.6)  # (y, x) pixels, the one shift used for the MSE/NCC/NMI table
 
 GAUSS_SIGMA = 0.255           # cycles/pixel
 BOX_W = 3                     # moving average width, odd
@@ -84,36 +85,85 @@ def register(fixed, moving):
     return phase_cross_correlation(fixed, moving, upsample_factor=100)[0]
 
 
-k_fixed, k_moving = load_slice(FIXED), load_slice(MOVING)
-shape = k_fixed.shape[-2:]
-filters = {"unfiltered": 1.0,
-           "gaussian": gaussian_H(shape, GAUSS_SIGMA),
-           "moving_avg": moving_avg_H(shape, BOX_W),
-           "butterworth": butterworth_H(shape, BUTTER_KC, BUTTER_N)}
+def mse(a, b):
+    return np.mean((a.astype(float) - b.astype(float)) ** 2)
 
-sd = NOISE * np.abs(k_moving).std()
-shifts = np.random.default_rng(0).uniform(-MAX_SHIFT, MAX_SHIFT, (N_TRIALS, 2))
 
-print(f"added noise = {NOISE} x std(|k|), {N_TRIALS} known shifts\n")
-print(f"{'filter':12s} {'RMS error (px)':>15s} {'vs unfiltered':>15s}")
-results = {}
-for name, H in filters.items():
-    errors = []
-    for t, d in enumerate(shifts):
-        rng = np.random.default_rng(100 + t)   # same noise for every filter
-        fixed = apply_filter(add_noise(k_fixed, sd, rng), H)
-        offset = register(fixed, apply_filter(add_noise(k_moving, sd, rng), H))   # scans' own misalignment
-        found = register(fixed, apply_filter(add_noise(shift_kspace(k_moving, d), sd, rng), H))
-        errors.append(found - offset + d)
-    results[name] = np.sqrt(np.mean(np.square(errors)))
-    change = (results[name] / results["unfiltered"] - 1) * 100
-    print(f"{name:12s} {results[name]:15.3f} {change:+14.0f}%")
-    
+def ncc(a, b):
+    return np.corrcoef(a.ravel(), b.ravel())[0, 1]
+
+
+# same definition as nmi.m: (H(a) + H(b)) / H(a,b) with 64 bins
+def nmi(a, b, bins=64):
+    p = np.histogram2d(a.ravel(), b.ravel(), bins=bins)[0]
+    p /= p.sum()
+    entropy = lambda q: -np.sum(q[q > 0] * np.log2(q[q > 0]))
+    return (entropy(p.sum(axis=1)) + entropy(p.sum(axis=0))) / entropy(p)
+
+
+def print_metrics(name, rows):
+    m, c, n = np.mean(rows, axis=0)   # average over the noise trials
+    print(f"{name:12s} {m:12.5g} {c:8.4f} {n:8.4f}")
+
+
+def make_filters(shape):
+    return {"unfiltered": 1.0,
+            "gaussian": gaussian_H(shape, GAUSS_SIGMA),
+            "moving_avg": moving_avg_H(shape, BOX_W),
+            "butterworth": butterworth_H(shape, BUTTER_KC, BUTTER_N)}
+
+
+if __name__ == "__main__":
+    k_fixed, k_moving = load_slice(FIXED), load_slice(MOVING)
+    shape = k_fixed.shape[-2:]
+    filters = make_filters(shape)
+
+    sd = NOISE * np.abs(k_moving).std()
+    shifts = np.random.default_rng(0).uniform(-MAX_SHIFT, MAX_SHIFT, (N_TRIALS, 2))
+
+    print(f"added noise = {NOISE} x std(|k|), {N_TRIALS} known shifts\n")
+    print(f"{'filter':12s} {'RMS error (px)':>15s} {'vs unfiltered':>15s}")
+    results = {}
+    for name, H in filters.items():
+        errors = []
+        for t, d in enumerate(shifts):
+            rng = np.random.default_rng(100 + t)   # same noise for every filter
+            fixed = apply_filter(add_noise(k_fixed, sd, rng), H)
+            offset = register(fixed, apply_filter(add_noise(k_moving, sd, rng), H))   # scans' own misalignment
+            found = register(fixed, apply_filter(add_noise(shift_kspace(k_moving, d), sd, rng), H))
+            errors.append(found - offset + d)
+        results[name] = np.sqrt(np.mean(np.square(errors)))
+        change = (results[name] / results["unfiltered"] - 1) * 100
+        print(f"{name:12s} {results[name]:15.3f} {change:+14.0f}%")
+
+
+    # MSE, NCC and NMI for every filter with the same synthetic shift.
+    # Each filter is only used to FIND the shift from the noisy images. That shift is then applied to
+    # the clean unfiltered image, so the metrics measure alignment and not how much a filter smooths.
+    clean_fixed = apply_filter(k_fixed, 1.0)
+    k_synth = shift_kspace(k_moving, SYNTH_SHIFT)
+
+
+    print(f"\nsynthetic shift (y, x) = {SYNTH_SHIFT} px, averaged over {N_TRIALS} noise trials\n")
+    print(f"{'filter':12s} {'MSE':>12s} {'NCC':>8s} {'NMI':>8s}")
+    moved = apply_filter(k_synth, 1.0)
+    print_metrics("unregistered", [[mse(clean_fixed, moved), ncc(clean_fixed, moved), nmi(clean_fixed, moved)]])
+    for name, H in filters.items():
+        rows = []
+        for t in range(N_TRIALS):
+            rng = np.random.default_rng(100 + t)   # same noise for every filter
+            fixed = apply_filter(add_noise(k_fixed, sd, rng), H)
+            found = register(fixed, apply_filter(add_noise(k_synth, sd, rng), H))
+            aligned = apply_filter(shift_kspace(k_synth, found), 1.0)
+            rows.append([mse(clean_fixed, aligned), ncc(clean_fixed, aligned), nmi(clean_fixed, aligned)])
+        print_metrics(name, rows)
+
 # k-space filtering + registration with added noise
 # kspace -> add noise -> multiply by H(k) -> ifft per coil -> rss -> register by phase correlation
 #
 # T101 is shifted by known amounts and registered to T102 (same brain, different scan).
 # The error between the true and recovered shift is reported for each filter.
+# A second table reports MSE, NCC and NMI after registration for one fixed synthetic shift.
 #
 # run:  python kspace_filter_registration.py
 # Honor Code: This file was made with Claude Code but the idea and equations came from me. -Yoel

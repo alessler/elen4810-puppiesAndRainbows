@@ -90,3 +90,35 @@ nmi_reg = normalized_mutual_information(original, registered)
 
 print(f"\nNormalized Mutual Information (NMI) before registration [1, 2]: {nmi_unreg:.4f}")
 print(f"Normalized Mutual Information (NMI) after registration [1, 2]: {nmi_reg:.4f}")
+
+# 4. MSE, NCC and NMI for each k-space filter with the same synthetic shift
+# The filters, noise level, shift and metrics come from kspace_filter_registration.py.
+# Each filter is only used to FIND the transform from the noisy images. That transform is then
+# applied to the clean unfiltered image, so the metrics measure alignment and not smoothing.
+from kspace_filter_registration import (NOISE, N_TRIALS, SYNTH_SHIFT, add_noise, apply_filter,
+                                        make_filters, mse, ncc, nmi, print_metrics, shift_kspace)
+
+
+def load_kspace(file_path, slice_idx=8):
+    with h5py.File(file_path, 'r') as hf:
+        return hf['kspace'][slice_idx]
+
+
+k_fixed = load_kspace(file_name1)
+k_synth = shift_kspace(load_kspace(file_name2), SYNTH_SHIFT)  # second scan, shifted
+sd = NOISE * np.abs(load_kspace(file_name2)).std()
+clean_fixed = apply_filter(k_fixed, 1.0)
+moved = apply_filter(k_synth, 1.0)
+
+print(f"\nsynthetic shift (y, x) = {SYNTH_SHIFT} px, averaged over {N_TRIALS} noise trials\n")
+print(f"{'filter':12s} {'MSE':>12s} {'NCC':>8s} {'NMI':>8s}")
+print_metrics("unregistered", [[mse(clean_fixed, moved), ncc(clean_fixed, moved), nmi(clean_fixed, moved)]])
+for name, H in make_filters(k_fixed.shape[-2:]).items():
+    rows = []
+    for t in range(N_TRIALS):
+        rng = np.random.default_rng(100 + t)   # same noise for every filter
+        fixed = apply_filter(add_noise(k_fixed, sd, rng), H)
+        found = ird.similarity(fixed, apply_filter(add_noise(k_synth, sd, rng), H), numiter=3)
+        aligned = ird.transform_img(moved, scale=found["scale"], angle=found["angle"], tvec=found["tvec"])
+        rows.append([mse(clean_fixed, aligned), ncc(clean_fixed, aligned), nmi(clean_fixed, aligned)])
+    print_metrics(name, rows)
