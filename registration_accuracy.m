@@ -48,7 +48,7 @@ phase_image = cast(phase_corr(original_image, second_image), "like", original_im
 % phaseRotation and phaseShift are the correction that phase_corr applied
 tform_synthetic = imregtform(synthetic_image, original_image, "rigid", optimizer, metric);
 synthetic_registered = imwarp(synthetic_image, tform_synthetic, "OutputView", outputView);
-[synthetic_phase, phaseRotation, phaseShift] = phase_corr(original_image, synthetic_image);
+[synthetic_phase, phaseRotation, phaseShift, phaseSteps] = phase_corr(original_image, synthetic_image);
 synthetic_phase = cast(synthetic_phase, "like", original_image);
 
 %% Image Error Metrics
@@ -119,10 +119,74 @@ uitable(layout, 'Data', realErrors, 'RowName', []);
 uilabel(layout, "Text", "Synthetic pair", "FontWeight", "bold");
 uitable(layout, 'Data', syntheticErrors, 'RowName', []);
 
+%% Phase Correlation Steps
+% Shows the inside of phase_corr.m on the synthetic pair, in the order the steps happen.
+
+stepsFig = figure("Name", "Phase Correlation Steps", "NumberTitle", "off", "Position", [100 100 1200 600]);
+tiledlayout(2, 4, 'TileSpacing', 'compact', 'Padding', 'compact');
+
+% 1 and 2: log magnitude spectra, which rotate with the image but ignore its shift
+nexttile;
+imshow(phaseSteps.spectrumA, []);
+title('1. Original spectrum');
+nexttile;
+imshow(phaseSteps.spectrumB, []);
+title('2. Synthetic spectrum');
+
+% 3 and 4: in polar coordinates the rotation becomes a sideways shift
+polarImages = {phaseSteps.polarA, phaseSteps.polarB};
+polarTitles = ["3. Original in polar", "4. Synthetic in polar"];
+for k = 1:2
+    nexttile;
+    imagesc([0 180], [1 size(polarImages{k}, 1)], polarImages{k});
+    colormap(gca, gray);
+    title(polarTitles(k));
+    xlabel('Angle (deg)');
+    ylabel('Radius (px)');
+end
+
+% 5: the peak of the polar phase correlation gives the rotation
+nexttile;
+[~, peak] = max(phaseSteps.rotationCorr(:));
+[peakRow, ~] = ind2sub(size(phaseSteps.rotationCorr), peak);
+nAngles = size(phaseSteps.rotationCorr, 2);
+angles = (-nAngles/2 : nAngles/2 - 1) * 180 / nAngles;
+plot(angles, fftshift(phaseSteps.rotationCorr(peakRow, :)));
+xline(-phaseRotation, '--', sprintf('%.1f deg', -phaseRotation));
+xlim([-30 30]);
+title('5. Rotation peak');
+xlabel('Angle (deg)');
+ylabel('Correlation');
+
+% 6: rotate the synthetic image back by that angle
+nexttile;
+imshow(phaseSteps.rotated, [0, max(original_image(:))]);
+title('6. Rotation removed');
+
+% 7: a second phase correlation gives the shift, zoomed in around zero
+nexttile;
+[rows, cols] = size(phaseSteps.translationCorr);
+imagesc((0:cols-1) - floor(cols/2), (0:rows-1) - floor(rows/2), fftshift(phaseSteps.translationCorr));
+hold on;
+plot(phaseShift(1), phaseShift(2), 'ro', 'MarkerSize', 12);
+axis image;
+xlim([-20 20]);
+ylim([-20 20]);
+colormap(gca, parula);
+title(sprintf('7. Shift peak [%d, %d] px', phaseShift));
+xlabel('x shift (px)');
+ylabel('y shift (px)');
+
+% 8: overlay on the original; gray means the two agree, color shows a mismatch
+nexttile;
+imshowpair(original_image, synthetic_phase, 'Scaling', 'joint');
+title('8. Result over original');
+
 %% Export Figures
 
 exportgraphics(resultsFig, 'registration_results.png', 'Resolution', 300); % Save the figure as a PNG file with 300 DPI
 exportapp(metricsFig, 'error_metrics.png'); % exportgraphics skips UI components such as uitable
+exportgraphics(stepsFig, 'phase_corr_steps.png', 'Resolution', 300);
 
 %% Local Functions
 

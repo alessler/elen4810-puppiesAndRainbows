@@ -1,9 +1,10 @@
-function [imgRegistered, rotation, translation] = phase_corr(A, B)
+function [imgRegistered, rotation, translation, steps] = phase_corr(A, B)
 % PHASE_CORR Phase correlation between two images of the same size.
 %   imgRegistered = phase_corr(A, B) returns the registered image B aligned to A
 %   [imgRegistered, rotation, translation] = phase_corr(A, B) also returns the
 %   correction applied to B: rotation in degrees counterclockwise about the
-%   center, followed by translation [x y] in pixels.
+%   center, followed by translation [x y] in pixels. A fourth output, steps,
+%   holds the intermediate results for plotting.
 
 % Start by converting the images to double precision for accurate calculations
 A = double(A);
@@ -59,4 +60,8 @@ dx = col - 1;  if dx >= size(q,2)/2, dx = dx - size(q,2); end
 % imtranslate expects [x y], so the column shift goes first
 translation = [dx dy];
 imgRegistered = imtranslate(RotB, translation);
+
+% Save the intermediate results so they can be plotted
+steps = struct('spectrumA', FA_flat, 'spectrumB', FB_flat, 'polarA', PA, 'polarB', PB, ...
+    'rotationCorr', c, 'rotated', RotB, 'translationCorr', q);
 end

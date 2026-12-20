@@ -27,7 +27,7 @@ We use T1 brain scans from the M4Raw dataset (`.h5` files). The data is not incl
 
     registration_accuracy
 
-It prints the error tables and saves `registration_results.png` and `error_metrics.png`.
+It prints the error tables and saves `registration_results.png`, `error_metrics.png` and `phase_corr_steps.png`.
 
 **Python** (needs `numpy`, `h5py` and `scikit-image`):
 
